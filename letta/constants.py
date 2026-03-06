@@ -217,6 +217,10 @@ REQUEST_HEARTBEAT_DESCRIPTION = "Request an immediate heartbeat after function e
 
 # Automated tool call denials
 TOOL_CALL_DENIAL_ON_CANCEL = "The user cancelled the request, so the tool call was denied."
+TOOL_CALL_DENIAL_ON_TIMEOUT = "The tool call approval timed out and was automatically denied."
+
+# Default approval timeout (seconds). Set to None to disable.
+DEFAULT_APPROVAL_TIMEOUT_SECONDS = 3600
 
 # Structured output models
 STRUCTURED_OUTPUT_MODELS = {"gpt-4o", "gpt-4o-mini"}

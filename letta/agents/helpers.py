@@ -300,7 +300,17 @@ async def _prepare_in_context_messages_no_persist_async(
     else:
         # User is trying to send a regular message
         if current_in_context_messages and current_in_context_messages[-1].is_approval_request():
-            raise PendingApprovalError(pending_request_id=current_in_context_messages[-1].id)
+            approval_msg = current_in_context_messages[-1]
+            if _is_approval_expired(approval_msg):
+                current_in_context_messages = await _auto_deny_expired_approval(
+                    agent_state=agent_state,
+                    current_in_context_messages=current_in_context_messages,
+                    approval_message=approval_msg,
+                    run_id=run_id,
+                    actor=actor,
+                )
+            else:
+                raise PendingApprovalError(pending_request_id=approval_msg.id)
 
         # Create a new user message from the input but dont store it yet
         new_in_context_messages = await create_input_messages(
@@ -308,6 +318,104 @@ async def _prepare_in_context_messages_no_persist_async(
         )
 
     return current_in_context_messages, new_in_context_messages
+
+
+def _is_approval_expired(approval_message: Message) -> bool:
+    from letta.settings import settings
+
+    timeout = settings.approval_timeout_seconds
+    if not timeout:
+        return False
+    now = get_utc_time()
+    elapsed = (now - approval_message.created_at).total_seconds()
+    return elapsed > timeout
+
+
+async def _auto_deny_expired_approval(
+    agent_state: AgentState,
+    current_in_context_messages: List[Message],
+    approval_message: Message,
+    run_id: Optional[str],
+    actor: User,
+) -> List[Message]:
+    from letta.agents.agent_loop import AgentLoop
+    from letta.constants import TOOL_CALL_DENIAL_ON_TIMEOUT
+    from letta.schemas.letta_message import ApprovalReturn
+    from letta.schemas.message import ApprovalCreate
+    from letta.server.rest_api.utils import (
+        create_approval_response_message_from_input,
+        create_tool_message_from_returns,
+        create_tool_returns_for_denials,
+    )
+
+    all_pending_tool_calls = list(approval_message.tool_calls) if approval_message.tool_calls else []
+
+    if len(current_in_context_messages) >= 2:
+        prev_msg = current_in_context_messages[-2]
+        if prev_msg.role == MessageRole.assistant and prev_msg.tool_calls:
+            existing_ids = {tc.id for tc in all_pending_tool_calls}
+            for tc in prev_msg.tool_calls:
+                if tc.id not in existing_ids:
+                    all_pending_tool_calls.append(tc)
+
+    if not all_pending_tool_calls:
+        logger.warning(
+            "Approval message %s expired but has no tool calls to deny",
+            approval_message.id,
+        )
+        return current_in_context_messages
+
+    denials = [
+        ApprovalReturn(
+            tool_call_id=tc.id,
+            approve=False,
+            reason=TOOL_CALL_DENIAL_ON_TIMEOUT,
+        )
+        for tc in (approval_message.tool_calls or [])
+    ]
+
+    approval_input = ApprovalCreate(
+        approvals=denials,
+        approval_request_id=approval_message.id,
+    )
+
+    approval_response_messages = await create_approval_response_message_from_input(
+        agent_state=agent_state,
+        input_message=approval_input,
+        run_id=run_id,
+    )
+
+    tool_returns = create_tool_returns_for_denials(
+        tool_calls=all_pending_tool_calls,
+        denial_reason=TOOL_CALL_DENIAL_ON_TIMEOUT,
+        timezone=agent_state.timezone,
+    )
+
+    tool_message = create_tool_message_from_returns(
+        agent_id=agent_state.id,
+        model=agent_state.llm_config.model,
+        tool_returns=tool_returns,
+        run_id=run_id,
+    )
+
+    new_messages = [*approval_response_messages, tool_message]
+    agent_loop = AgentLoop.load(agent_state=agent_state, actor=actor)
+    updated_context = current_in_context_messages + new_messages
+    await agent_loop._checkpoint_messages(
+        run_id=run_id,
+        step_id=approval_message.step_id,
+        new_messages=new_messages,
+        in_context_messages=updated_context,
+    )
+
+    logger.info(
+        "Auto-denied %d expired tool calls for agent %s (approval message %s)",
+        len(all_pending_tool_calls),
+        agent_state.id,
+        approval_message.id,
+    )
+
+    return updated_context
 
 
 def serialize_message_history(messages: List[str], context: str) -> str:

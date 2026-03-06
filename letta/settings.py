@@ -334,6 +334,12 @@ class Settings(BaseSettings):
         description="URL of the memfs service (e.g., http://memfs-py:8285). When set, git memory operations use this service.",
     )
 
+    # tool approval settings
+    approval_timeout_seconds: int | None = Field(
+        default=3600,
+        description="Seconds before a pending tool approval is automatically denied. Set to None or 0 to disable.",
+    )
+
     # multi agent settings
     multi_agent_send_message_max_retries: int = 3
     multi_agent_send_message_timeout: int = 20 * 60
