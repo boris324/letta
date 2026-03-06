@@ -246,17 +246,22 @@ class TurbopufferClient:
             raise ValueError("Turbopuffer API key not provided")
 
     @trace_method
-    async def _generate_embeddings(self, texts: List[str], actor: "PydanticUser") -> List[List[float]]:
-        """Generate embeddings using the default embedding configuration.
+    async def _generate_embeddings(
+        self, texts: List[str], actor: "PydanticUser", embedding_config: Optional["EmbeddingConfig"] = None
+    ) -> List[List[float]]:
+        """Generate embeddings using the provided or default embedding configuration.
 
         Args:
             texts: List of texts to embed
             actor: User actor for embedding generation
+            embedding_config: Optional embedding configuration to use instead of the default
 
         Returns:
             List of embedding vectors
         """
         from letta.llm_api.llm_client import LLMClient
+
+        config = embedding_config or self.default_embedding_config
 
         # filter out empty strings after stripping
         filtered_texts = [text for text in texts if text.strip()]
@@ -266,10 +271,10 @@ class TurbopufferClient:
             return []
 
         embedding_client = LLMClient.create(
-            provider_type=self.default_embedding_config.embedding_endpoint_type,
+            provider_type=config.embedding_endpoint_type,
             actor=actor,
         )
-        embeddings = await embedding_client.request_embeddings(filtered_texts, self.default_embedding_config)
+        embeddings = await embedding_client.request_embeddings(filtered_texts, config)
         return embeddings
 
     @trace_method
@@ -462,6 +467,7 @@ class TurbopufferClient:
         tags: Optional[List[str]] = None,
         created_at: Optional[datetime] = None,
         embeddings: Optional[List[List[float]]] = None,
+        embedding_config: Optional[EmbeddingConfig] = None,
     ) -> List[PydanticPassage]:
         """Insert passages into Turbopuffer.
 
@@ -497,19 +503,20 @@ class TurbopufferClient:
                     argument_name="embeddings",
                 )
             # check if first non-empty embedding has correct dimensions
+            config = embedding_config or self.default_embedding_config
             filtered_indices = [i for i, _ in filtered_chunks]
             sample_embedding = embeddings[filtered_indices[0]] if filtered_indices else None
-            if sample_embedding is not None and len(sample_embedding) == self.default_embedding_config.embedding_dim:
+            if sample_embedding is not None and len(sample_embedding) == config.embedding_dim:
                 use_provided_embeddings = True
                 filtered_embeddings = [embeddings[i] for i, _ in filtered_chunks]
             else:
                 logger.debug(
                     f"Embedding dimension mismatch (got {len(sample_embedding) if sample_embedding else 'None'}, "
-                    f"expected {self.default_embedding_config.embedding_dim}), regenerating embeddings"
+                    f"expected {config.embedding_dim}), regenerating embeddings"
                 )
 
         if not use_provided_embeddings:
-            filtered_embeddings = await self._generate_embeddings(filtered_texts, actor)
+            filtered_embeddings = await self._generate_embeddings(filtered_texts, actor, embedding_config=embedding_config)
 
         namespace_name = await self._get_archive_namespace_name(archive_id)
 
@@ -563,7 +570,7 @@ class TurbopufferClient:
                 metadata_={},
                 tags=tags or [],  # Include tags in the passage
                 embedding=embedding,
-                embedding_config=self.default_embedding_config,  # Will be set by caller if needed
+                embedding_config=embedding_config or self.default_embedding_config,
             )
             passages.append(passage)
 
@@ -879,6 +886,7 @@ class TurbopufferClient:
         fts_weight: float = 0.5,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        embedding_config: Optional[EmbeddingConfig] = None,
     ) -> List[Tuple[PydanticPassage, float, dict]]:
         """Query passages from Turbopuffer using vector search, full-text search, or hybrid search.
 
@@ -894,6 +902,7 @@ class TurbopufferClient:
             fts_weight: Weight for FTS results in hybrid mode (default: 0.5)
             start_date: Optional datetime to filter passages created after this date
             end_date: Optional datetime to filter passages created on or before this date (inclusive)
+            embedding_config: Optional embedding configuration to use instead of the default
 
         Returns:
             List of (passage, score, metadata) tuples with relevance rankings
@@ -901,7 +910,7 @@ class TurbopufferClient:
         # generate embedding for vector/hybrid search if query_text is provided
         query_embedding = None
         if query_text and search_mode in ["vector", "hybrid"]:
-            embeddings = await self._generate_embeddings([query_text], actor)
+            embeddings = await self._generate_embeddings([query_text], actor, embedding_config=embedding_config)
             query_embedding = embeddings[0]
 
         # Check if we should fallback to timestamp-based retrieval

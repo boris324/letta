@@ -625,6 +625,7 @@ class PassageManager:
                         tags=tags,
                         created_at=passages[0].created_at if passages else None,
                         embeddings=passage_embeddings,
+                        embedding_config=agent_state.embedding_config,
                     )
                 except Exception as e:
                     logger.error(f"Failed to insert passages to Turbopuffer: {e}")

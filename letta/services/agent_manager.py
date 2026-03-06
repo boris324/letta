@@ -2425,6 +2425,7 @@ class AgentManager:
                         start_date=start_date,
                         end_date=end_date,
                         actor=actor,
+                        embedding_config=embedding_config,
                     )
 
                     # Return full tuples with metadata
