@@ -1299,14 +1299,32 @@ class OpenAIClient(LLMClientBase):
 def fill_image_content_in_messages(openai_message_list: List[dict], pydantic_message_list: List[PydanticMessage]) -> List[dict]:
     """
     Converts image content to openai format.
-    """
 
-    if len(openai_message_list) != len(pydantic_message_list):
-        return openai_message_list
+    The openai_message_list may be longer than pydantic_message_list because
+    to_openai_dicts_from_list expands tool messages with multiple tool_returns
+    into separate dicts. We walk both lists with separate cursors to handle
+    this expansion instead of requiring 1:1 length.
+    """
+    filtered_pydantic = PydanticMessage.filter_messages_for_llm_api(list(pydantic_message_list))
 
     new_message_list = []
-    for idx in range(len(openai_message_list)):
-        openai_message, pydantic_message = openai_message_list[idx], pydantic_message_list[idx]
+    openai_idx = 0
+    for pydantic_message in filtered_pydantic:
+        if openai_idx >= len(openai_message_list):
+            break
+
+        # Tool messages with multiple tool_returns expand into N openai dicts.
+        # Consume all of them before moving to the next pydantic message.
+        if pydantic_message.role == "tool" and pydantic_message.tool_returns and len(pydantic_message.tool_returns) > 0:
+            for _ in pydantic_message.tool_returns:
+                if openai_idx < len(openai_message_list):
+                    new_message_list.append(openai_message_list[openai_idx])
+                    openai_idx += 1
+            continue
+
+        openai_message = openai_message_list[openai_idx]
+        openai_idx += 1
+
         if pydantic_message.role != "user":
             new_message_list.append(openai_message)
             continue
@@ -1340,6 +1358,10 @@ def fill_image_content_in_messages(openai_message_list: List[dict], pydantic_mes
                 raise ValueError(f"Unsupported content type {content.type}")
 
         new_message_list.append({"role": "user", "content": message_content})
+
+    while openai_idx < len(openai_message_list):
+        new_message_list.append(openai_message_list[openai_idx])
+        openai_idx += 1
 
     return new_message_list
 
