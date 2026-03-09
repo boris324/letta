@@ -26,6 +26,8 @@ EXPECTED_MCP_TOOL_ERRORS = (
     "MaxRetryError",
     "ProtocolError",
     "BrokenResourceError",
+    "JSONDecodeError",
+    "ValidationError",
 )
 
 
@@ -112,21 +114,25 @@ class AsyncBaseMCPClient:
             _log_mcp_tool_error(logger, tool_name, exception_to_check)
             return str(exception_to_check), False
 
-        parsed_content = []
-        for content_piece in result.content:
-            if isinstance(content_piece, TextContent):
-                parsed_content.append(content_piece.text)
-                logger.debug(f"MCP tool result parsed content (text): {parsed_content}")
+        try:
+            parsed_content = []
+            for content_piece in result.content:
+                if isinstance(content_piece, TextContent):
+                    parsed_content.append(content_piece.text)
+                    logger.debug(f"MCP tool result parsed content (text): {parsed_content}")
+                else:
+                    parsed_content.append(str(content_piece))
+                    logger.debug(f"MCP tool result parsed content (other): {parsed_content}")
+            if len(parsed_content) > 0:
+                final_content = " ".join(parsed_content)
             else:
-                parsed_content.append(str(content_piece))
-                logger.debug(f"MCP tool result parsed content (other): {parsed_content}")
-        if len(parsed_content) > 0:
-            final_content = " ".join(parsed_content)
-        else:
-            # TODO move hardcoding to constants
-            final_content = "Empty response from tool"
+                # TODO move hardcoding to constants
+                final_content = "Empty response from tool"
 
-        return final_content, not result.isError
+            return final_content, not result.isError
+        except Exception as e:
+            logger.warning(f"MCP tool '{tool_name}' returned malformed response: {type(e).__name__}: {e}")
+            return f"MCP tool returned malformed response: {e}", False
 
     def _check_initialized(self):
         if not self.initialized:
